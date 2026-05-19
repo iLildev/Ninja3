@@ -19,11 +19,30 @@ import logging
 from functools import wraps
 from typing import Any, Callable, Optional
 
+from cachetools import TTLCache
 from telegram import Chat, ChatMember, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Admin status TTL cache — avoids repeated get_chat_member() API calls.
+# Key: (chat_id, user_id) → bool (is admin)
+# TTL: 5 minutes.  Invalidated on /promote and /demote via invalidate_admin_cache().
+# Max 2048 entries — covers ~100 groups × ~20 admins with room to spare.
+# ---------------------------------------------------------------------------
+_admin_cache: TTLCache = TTLCache(maxsize=2048, ttl=300)
+
+
+def invalidate_admin_cache(chat_id: int, user_id: int) -> None:
+    """
+    Remove the cached admin status for a specific (chat, user) pair.
+
+    Must be called after /promote and /demote so that subsequent checks
+    reflect the new status without waiting for the TTL to expire.
+    """
+    _admin_cache.pop((chat_id, user_id), None)
 
 
 # ---------------------------------------------------------------------------
@@ -34,15 +53,23 @@ async def is_user_admin(chat: Chat, user_id: int) -> bool:
     """
     Return True if ``user_id`` is an administrator or creator in ``chat``.
 
-    Uses ``Chat.get_member()`` which makes a live Telegram API call.  Results
-    are not cached here because PTB's internal caching is sufficient and we
-    need accurate real-time status for moderation decisions.
+    Results are cached for 5 minutes per (chat_id, user_id) pair to avoid
+    hammering the Telegram API on every message in high-traffic groups.
+    The cache is invalidated automatically on /promote and /demote.
     """
     if chat.type == Chat.PRIVATE:
         return True  # All users are their own admin in private chats.
+
+    cache_key = (chat.id, user_id)
+    cached = _admin_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     try:
         member: ChatMember = await chat.get_member(user_id)
-        return member.status in (ChatMember.ADMINISTRATOR, ChatMember.OWNER)
+        result = member.status in (ChatMember.ADMINISTRATOR, ChatMember.OWNER)
+        _admin_cache[cache_key] = result
+        return result
     except BadRequest:
         return False
 

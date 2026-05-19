@@ -144,24 +144,49 @@ async def _do_warn(
 
     async with get_session() as session:
         await _ensure_user_and_chat(session, chat_id, user_id)
+        settings = await _get_or_create_settings(session, chat_id)
+        warn_limit: int = settings.warn_limit
+        warn_action: WarnAction = settings.warn_action
+
+        # Compute expiry timestamp if the per-chat expiry is configured.
+        expires_at = None
+        if settings.warn_expiry_days and settings.warn_expiry_days > 0:
+            from datetime import timedelta, timezone
+            expires_at = __import__("datetime").datetime.now(timezone.utc) + timedelta(
+                days=settings.warn_expiry_days
+            )
+
         # Insert the warn entry.
         entry = WarnEntry(
             chat_id=chat_id,
             user_id=user_id,
             reason=reason or None,
-            warned_by=update.effective_user.id if update.effective_user else None,
+            issued_by_id=update.effective_user.id if update.effective_user else None,
+            expires_at=expires_at,
         )
         session.add(entry)
         await session.flush()
 
-        # Increment the denormalized counter on ChatMember.
-        member = await _get_or_create_member(session, chat_id, user_id)
-        member.warn_count += 1
-        warn_count: int = member.warn_count
+        # Count only non-expired warns for the threshold check.
+        from datetime import timezone as _tz
+        from sqlalchemy import or_
+        now_utc = __import__("datetime").datetime.now(_tz.utc)
+        active_warns_result = await session.execute(
+            select(WarnEntry).where(
+                WarnEntry.chat_id == chat_id,
+                WarnEntry.user_id == user_id,
+                or_(
+                    WarnEntry.expires_at.is_(None),
+                    WarnEntry.expires_at > now_utc,
+                ),
+            )
+        )
+        active_warns = active_warns_result.scalars().all()
+        warn_count: int = len(active_warns)
 
-        settings = await _get_or_create_settings(session, chat_id)
-        warn_limit: int = settings.warn_limit
-        warn_action: WarnAction = settings.warn_action
+        # Keep the denormalized counter in sync.
+        member = await _get_or_create_member(session, chat_id, user_id)
+        member.warn_count = warn_count
 
     reason_line: str = f"\n<b>Reason:</b> {reason}" if reason else ""
 

@@ -442,6 +442,21 @@ class ChatFeatureSettings(Base):
         default=0,
         comment="Duration in seconds for the warn action (0 = permanent).",
     )
+    # Days after which a warning automatically expires (0 = never expire).
+    warn_expiry_days: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        comment="Number of days after which warnings expire automatically.  0 = never.",
+    )
+
+    # CAS (Combot Anti-Spam) protection toggle.
+    cas_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        comment="Auto-ban users found in the CAS global spam database on join.",
+    )
 
     # ------------------------------------------------------------------ #
     # General Group Settings                                              #
@@ -662,6 +677,14 @@ class WarnEntry(Base):
         DateTime(timezone=True),
         nullable=False,
         default=_utcnow,
+    )
+    # UTC datetime when this warning expires and should be ignored.
+    # NULL means the warning never expires (or per-chat expiry_days controls it).
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+        comment="UTC datetime when this warning expires.  NULL = never expires.",
     )
 
     # Relationships

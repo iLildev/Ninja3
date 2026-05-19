@@ -115,6 +115,10 @@ async def promote(
         f"<b>User:</b> <a href='tg://user?id={user_id}'>{user_id}</a>"
     )
 
+    # Invalidate the admin cache so next permission check reflects the new role.
+    from core.helpers.chat_status import invalidate_admin_cache
+    invalidate_admin_cache(chat.id, user_id)
+
     await message.reply_text(f"Promoted user {user_id} to administrator.")
     return log_msg
 
@@ -192,6 +196,10 @@ async def demote(
         f"<b>Admin:</b> {user.mention_html()}\n"
         f"<b>User:</b> <a href='tg://user?id={user_id}'>{user_id}</a>"
     )
+
+    # Invalidate the admin cache so next permission check reflects the demotion.
+    from core.helpers.chat_status import invalidate_admin_cache
+    invalidate_admin_cache(chat.id, user_id)
 
     await message.reply_text(f"Demoted user {user_id}.")
     return log_msg

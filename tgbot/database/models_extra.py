@@ -1225,3 +1225,205 @@ class ChatHourlyStat(Base):
 
     def __repr__(self) -> str:
         return f"<ChatHourlyStat chat={self.chat_id} hour={self.hour:02d}:xx count={self.message_count}>"
+
+
+# ---------------------------------------------------------------------------
+# AFK System
+# ---------------------------------------------------------------------------
+
+class UserAFK(Base):
+    """
+    Stores AFK status for users across all groups.
+
+    One row per user — the status is global (not per-chat) so that if a
+    user is mentioned in any group they're in, the bot can notify the
+    mentioner regardless of which chat the mention happens in.
+
+    Row is deleted when the user sends any message (auto-clear) or explicitly
+    runs /afk off.
+    """
+
+    __tablename__ = "user_afk"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="Telegram user ID — primary key (one AFK record per user).",
+    )
+    reason: Mapped[Optional[str]] = mapped_column(
+        String(512),
+        nullable=True,
+        comment="Optional reason the user provided when going AFK.",
+    )
+    since: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        comment="UTC timestamp when the user set their AFK status.",
+    )
+
+    def __repr__(self) -> str:
+        return f"<UserAFK user={self.user_id} since={self.since} reason={self.reason!r}>"
+
+
+# ---------------------------------------------------------------------------
+# Clean Service Settings
+# ---------------------------------------------------------------------------
+
+class CleanServiceSettings(Base):
+    """
+    Per-chat configuration for automatic deletion of Telegram service messages.
+
+    Each boolean toggle controls a specific service message type.
+    The master 'enabled' flag gates all other toggles — when False, nothing
+    is ever deleted regardless of the individual toggles.
+    """
+
+    __tablename__ = "clean_service_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="The group this configuration belongs to.",
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="Master toggle — enables all configured service message cleanup.",
+    )
+    clean_joins: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+        comment="Delete 'X joined the group' service messages.",
+    )
+    clean_leaves: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+        comment="Delete 'X left the group' and 'X was removed' service messages.",
+    )
+    clean_pins: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="Delete 'Message was pinned' service notifications.",
+    )
+    clean_chatname: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="Delete 'Group name/photo changed' service messages.",
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<CleanServiceSettings chat={self.chat_id} "
+            f"enabled={self.enabled} joins={self.clean_joins} leaves={self.clean_leaves}>"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Temporary Promotions
+# ---------------------------------------------------------------------------
+
+class TempPromotion(Base):
+    """
+    Tracks temporary admin promotions that must be automatically reversed.
+
+    When /tpromote is used, the bot promotes the user and stores a record here.
+    A PTB JobQueue job is scheduled to demote the user at expires_at.
+    On bot restart, the slowmode plugin re-schedules all pending demotions.
+    """
+
+    __tablename__ = "temp_promotions"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "user_id", name="uq_temp_promotion"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    promoted_by: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True,
+        comment="Telegram ID of the admin who issued the /tpromote command.",
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+        comment="UTC datetime when this temporary promotion expires.",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: __import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<TempPromotion chat={self.chat_id} user={self.user_id} "
+            f"expires={self.expires_at}>"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Raid Fingerprints
+# ---------------------------------------------------------------------------
+
+class RaidFingerprint(Base):
+    """
+    Stores behavioral fingerprints of detected raids for future prevention.
+
+    When a raid is detected in a group, the bot analyzes the raiding accounts
+    and saves distinguishing patterns here.  Future joins are checked against
+    stored fingerprints to catch recurring raid campaigns before they escalate.
+
+    Pattern fields are all optional — only those with sufficient signal are set.
+    """
+
+    __tablename__ = "raid_fingerprints"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        comment="Chat where this raid fingerprint was collected.",
+    )
+    # Account characteristics observed during the raid.
+    avg_account_age_days: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True,
+        comment="Average age of raider accounts in days at time of raid.",
+    )
+    # Regex pattern that matched most raider usernames/names (auto-generated).
+    username_pattern: Mapped[Optional[str]] = mapped_column(
+        String(256), nullable=True,
+        comment="Regex pattern matching raider display names, if discernible.",
+    )
+    # How many accounts joined in the detected window.
+    raider_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Number of accounts that joined during the raid event.",
+    )
+    # Average milliseconds between successive joins (tight = bot-driven).
+    avg_join_interval_ms: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True,
+        comment="Average time between successive joins during the raid (ms).",
+    )
+    # Tracking
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        comment="UTC timestamp of the first detected raid matching this fingerprint.",
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        comment="UTC timestamp of the most recent raid matching this fingerprint.",
+    )
+    hit_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1,
+        comment="How many times a raid matching this fingerprint has been detected.",
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<RaidFingerprint id={self.id} chat={self.chat_id} "
+            f"raiders={self.raider_count} hits={self.hit_count}>"
+        )

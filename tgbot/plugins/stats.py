@@ -25,7 +25,6 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
@@ -62,41 +61,51 @@ def _utc_today() -> datetime:
 async def _track_message(chat_id: int, user_id: int, display_name: str, hour: int) -> None:
     """
     Upsert a daily message count row and increment the hourly slot.
+
+    Uses a portable select-then-update/insert strategy that works on both
+    PostgreSQL and SQLite — no dialect-specific ON CONFLICT syntax.
     Errors are suppressed so tracking never disrupts message flow.
     """
     try:
         today = _utc_today()
         async with get_session() as session:
-            # Upsert UserDailyStat.
-            stmt = (
-                pg_insert(UserDailyStat)
-                .values(
+            # ── UserDailyStat ──
+            existing_day = await session.execute(
+                select(UserDailyStat).where(
+                    UserDailyStat.chat_id == chat_id,
+                    UserDailyStat.user_id == user_id,
+                    UserDailyStat.stat_date == today,
+                )
+            )
+            row_day = existing_day.scalar_one_or_none()
+            if row_day:
+                row_day.message_count += 1
+                row_day.display_name = display_name
+            else:
+                session.add(UserDailyStat(
                     chat_id=chat_id,
                     user_id=user_id,
                     stat_date=today,
                     message_count=1,
                     display_name=display_name,
-                )
-                .on_conflict_do_update(
-                    constraint="uq_user_daily_stat",
-                    set_={
-                        "message_count": UserDailyStat.message_count + 1,
-                        "display_name": display_name,
-                    },
-                )
-            )
-            await session.execute(stmt)
+                ))
 
-            # Upsert ChatHourlyStat.
-            stmt2 = (
-                pg_insert(ChatHourlyStat)
-                .values(chat_id=chat_id, hour=hour, message_count=1)
-                .on_conflict_do_update(
-                    constraint="uq_chat_hourly_stat",
-                    set_={"message_count": ChatHourlyStat.message_count + 1},
+            # ── ChatHourlyStat ──
+            existing_hour = await session.execute(
+                select(ChatHourlyStat).where(
+                    ChatHourlyStat.chat_id == chat_id,
+                    ChatHourlyStat.hour == hour,
                 )
             )
-            await session.execute(stmt2)
+            row_hour = existing_hour.scalar_one_or_none()
+            if row_hour:
+                row_hour.message_count += 1
+            else:
+                session.add(ChatHourlyStat(
+                    chat_id=chat_id,
+                    hour=hour,
+                    message_count=1,
+                ))
     except Exception as exc:
         log.debug("Stats tracking error (suppressed): %s", exc)
 
