@@ -1139,3 +1139,89 @@ class NightModeSettings(Base):
             f"enabled={self.enabled} "
             f"tz={self.timezone_name!r}>"
         )
+
+
+# ---------------------------------------------------------------------------
+# Activity Statistics
+# ---------------------------------------------------------------------------
+
+class UserDailyStat(Base):
+    """
+    Daily message count per user per chat.
+
+    Incremented by the stats plugin on every non-command message.
+    One row per (chat_id, user_id, date) — upserted atomically.
+    Used to generate leaderboards and daily activity charts.
+    """
+
+    __tablename__ = "user_daily_stats"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "user_id", "stat_date", name="uq_user_daily_stat"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    stat_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+        comment="UTC date (time portion is always 00:00:00) of this stat bucket.",
+    )
+    message_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Total messages sent by this user in this chat on this date.",
+    )
+    # Cache the display name at record-write time to avoid extra API lookups.
+    display_name: Mapped[Optional[str]] = mapped_column(
+        String(256),
+        nullable=True,
+        comment="Cached full name/username at the time of last update.",
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<UserDailyStat chat={self.chat_id} user={self.user_id} "
+            f"date={self.stat_date.date()} count={self.message_count}>"
+        )
+
+
+class ChatHourlyStat(Base):
+    """
+    Accumulated message count per hour-of-day per chat.
+
+    Each of the 24 rows (one per hour) accumulates across all time so the
+    peak-hour graph shows the all-time busiest hours for a group.
+    Rows are created on first message in that hour slot and incremented
+    thereafter — never reset, so the trend is meaningful over time.
+    """
+
+    __tablename__ = "chat_hourly_stats"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "hour", name="uq_chat_hourly_stat"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    hour: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        comment="Hour of day (0–23, UTC) this slot represents.",
+    )
+    message_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Total messages ever sent in this chat during this UTC hour.",
+    )
+
+    def __repr__(self) -> str:
+        return f"<ChatHourlyStat chat={self.chat_id} hour={self.hour:02d}:xx count={self.message_count}>"
