@@ -15,6 +15,11 @@ Covers:
 - Log channel configuration
 - Welcome/goodbye media settings + buttons
 - Word blacklist
+- Anti-link settings (URL/invite blocking per chat)
+- Anti-raid settings (mass-join detection and auto-lockdown)
+- Approved users (filter bypass whitelist)
+- Federation system (cross-group ban sharing)
+- Report settings (per-chat report toggle)
 """
 
 from __future__ import annotations
@@ -647,3 +652,354 @@ class BlacklistEntry(Base):
 
     def __repr__(self) -> str:
         return f"<BlacklistEntry chat={self.chat_id} trigger={self.trigger!r}>"
+
+
+# ---------------------------------------------------------------------------
+# Anti-Link Settings
+# ---------------------------------------------------------------------------
+
+class AntiLinkMode(str, enum.Enum):
+    """
+    Scope of URL blocking enforced by the anti-links plugin.
+
+    OFF      — feature disabled; no URLs are blocked.
+    INVITE   — block Telegram invite links only (t.me/joinchat/..., t.me/+...).
+    ALL      — block every hyperlink found in the message text or caption.
+    """
+    OFF = "off"
+    INVITE = "invite"
+    ALL = "all"
+
+
+class AntiLinkAction(str, enum.Enum):
+    """Action taken when a prohibited link is detected."""
+    DELETE = "delete"           # Delete the message silently.
+    DELETE_WARN = "delete_warn" # Delete and issue a warning.
+    DELETE_MUTE = "delete_mute" # Delete and mute the sender.
+    DELETE_BAN = "delete_ban"   # Delete and ban the sender.
+
+
+class AntiLinkSettings(Base):
+    """
+    Per-chat configuration for the anti-links enforcement plugin.
+
+    Administrators can choose to block all URLs, only Telegram invite links,
+    or disable the feature entirely.  Each chat independently selects the
+    enforcement action (delete-only, delete+warn, delete+mute, delete+ban).
+    """
+
+    __tablename__ = "antilink_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="Group chat_id this configuration applies to.",
+    )
+    mode: Mapped[AntiLinkMode] = mapped_column(
+        String(16),
+        nullable=False,
+        default=AntiLinkMode.OFF,
+        comment="URL blocking scope: off | invite | all.",
+    )
+    action: Mapped[AntiLinkAction] = mapped_column(
+        String(24),
+        nullable=False,
+        default=AntiLinkAction.DELETE,
+        comment="Enforcement action when a prohibited link is detected.",
+    )
+    # When True, admins are also subject to link filtering (unusual but supported).
+    apply_to_admins: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        comment="If True, admin messages are also scanned. Defaults to False.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<AntiLinkSettings chat={self.chat_id} mode={self.mode}>"
+
+
+# ---------------------------------------------------------------------------
+# Anti-Raid Settings
+# ---------------------------------------------------------------------------
+
+class AntiRaidSettings(Base):
+    """
+    Per-chat configuration for the anti-raid mass-join detection plugin.
+
+    A "raid" is detected when more than ``join_threshold`` new members join
+    within ``time_window_seconds``.  On detection the bot can:
+    - Enable CAPTCHA for all new joiners for the lockdown period.
+    - Kick all members who joined during the raid window.
+    - Send an alert to the log channel.
+
+    Settings are stored in the database so they survive bot restarts.
+    The in-memory join counter is intentionally ephemeral — it resets on
+    restart, which is acceptable for a real-time detection mechanism.
+    """
+
+    __tablename__ = "antiraid_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="Master toggle for anti-raid protection.",
+    )
+    # Number of joins within time_window_seconds that triggers a raid alert.
+    join_threshold: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=10,
+        comment="Minimum simultaneous joins within the window to trigger raid mode.",
+    )
+    time_window_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=60,
+        comment="Sliding window in seconds for counting rapid joins.",
+    )
+    # Duration of the automatic lockdown once a raid is detected.
+    lockdown_duration_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=300,
+        comment="How long (seconds) the lockdown remains active after a raid is detected.",
+    )
+    # Action applied to each raider during lockdown.
+    kick_raiders: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="If True, members who joined during the raid window are kicked automatically.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<AntiRaidSettings chat={self.chat_id} enabled={self.enabled}>"
+
+
+# ---------------------------------------------------------------------------
+# Approved Users (filter bypass whitelist)
+# ---------------------------------------------------------------------------
+
+class ApprovedUser(Base):
+    """
+    A user explicitly approved by an admin to bypass all automated filters
+    in a specific chat.
+
+    Approved users are exempt from: Bayesian spam filter, regex/word filters,
+    anti-flood, anti-links, blacklist, and CAPTCHA.  They are NOT exempt from
+    manual moderation commands (/ban, /warn, etc.).
+
+    The (chat_id, user_id) pair is unique — a user can be approved in some
+    groups but not others.
+    """
+
+    __tablename__ = "approved_users"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "user_id", name="uq_approved_chat_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    approved_by: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True,
+        comment="Telegram ID of the admin who approved this user.",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<ApprovedUser chat={self.chat_id} user={self.user_id}>"
+
+
+# ---------------------------------------------------------------------------
+# Federation System (cross-group ban sharing)
+# ---------------------------------------------------------------------------
+
+class Federation(Base):
+    """
+    A named federation that groups multiple Telegram chats together so that
+    a single /fban command propagates across all member chats.
+
+    Each federation is identified by a UUID stored as a string for
+    readability in commands.  The creator is the initial federation admin.
+    """
+
+    __tablename__ = "federations"
+
+    fed_id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        comment="UUID string identifying this federation (e.g. '550e8400-e29b-...').",
+    )
+    name: Mapped[str] = mapped_column(
+        String(128), nullable=False,
+        comment="Human-readable federation name set by the creator.",
+    )
+    owner_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, index=True,
+        comment="Telegram user_id of the federation creator/owner.",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    admins: Mapped[list["FedAdmin"]] = relationship(
+        "FedAdmin", back_populates="federation", cascade="all, delete-orphan"
+    )
+    bans: Mapped[list["FedBan"]] = relationship(
+        "FedBan", back_populates="federation", cascade="all, delete-orphan"
+    )
+    chats: Mapped[list["ChatFed"]] = relationship(
+        "ChatFed", back_populates="federation", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return f"<Federation id={self.fed_id!r} name={self.name!r}>"
+
+
+class FedAdmin(Base):
+    """
+    A user who has been granted federation admin rights by the federation owner.
+
+    Federation admins can use /fban and /funban within the federation but
+    cannot delete the federation or add/remove other admins.
+    """
+
+    __tablename__ = "fed_admins"
+    __table_args__ = (
+        UniqueConstraint("fed_id", "user_id", name="uq_fed_admin"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fed_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("federations.fed_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    added_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    federation: Mapped[Federation] = relationship("Federation", back_populates="admins")
+
+    def __repr__(self) -> str:
+        return f"<FedAdmin fed={self.fed_id!r} user={self.user_id}>"
+
+
+class FedBan(Base):
+    """
+    A single federation-level ban entry.
+
+    When an /fban is issued, one FedBan row is created and the offending user
+    is subsequently banned from every chat that has joined the federation.
+    Existing bans are propagated to new chats that join after the ban was issued.
+    """
+
+    __tablename__ = "fed_bans"
+    __table_args__ = (
+        UniqueConstraint("fed_id", "user_id", name="uq_fed_ban"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fed_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("federations.fed_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    banned_by: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True,
+        comment="Telegram ID of the federation admin who issued this ban.",
+    )
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    federation: Mapped[Federation] = relationship("Federation", back_populates="bans")
+
+    def __repr__(self) -> str:
+        return f"<FedBan fed={self.fed_id!r} user={self.user_id}>"
+
+
+class ChatFed(Base):
+    """
+    Maps a Telegram chat to the federation it has joined.
+
+    A chat can belong to at most one federation at a time.  When a chat joins
+    a federation, all existing FedBan entries for that federation are
+    immediately enforced in the new chat.
+    """
+
+    __tablename__ = "chat_feds"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    fed_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("federations.fed_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    federation: Mapped[Federation] = relationship("Federation", back_populates="chats")
+
+    def __repr__(self) -> str:
+        return f"<ChatFed chat={self.chat_id} fed={self.fed_id!r}>"
+
+
+# ---------------------------------------------------------------------------
+# Report Settings
+# ---------------------------------------------------------------------------
+
+class ReportSettings(Base):
+    """
+    Per-chat configuration for the /report user command.
+
+    When enabled, any member can reply to a message with /report to notify
+    all current group administrators via a private mention message.
+    """
+
+    __tablename__ = "report_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+        comment="If True, members can use /report to alert admins.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<ReportSettings chat={self.chat_id} enabled={self.enabled}>"
