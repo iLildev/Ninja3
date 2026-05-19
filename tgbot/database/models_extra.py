@@ -1003,3 +1003,139 @@ class ReportSettings(Base):
 
     def __repr__(self) -> str:
         return f"<ReportSettings chat={self.chat_id} enabled={self.enabled}>"
+
+
+# ---------------------------------------------------------------------------
+# User Timezone (per-user, privacy-respecting)
+# ---------------------------------------------------------------------------
+
+class UserTimezone(Base):
+    """
+    Stores the user's self-reported timezone.
+
+    The user sets this by:
+    a) Typing a city name  → bot resolves it to an IANA timezone string.
+    b) Sharing a location  → bot uses timezonefinder offline to determine
+       the IANA timezone, then stores only the city/zone label — the raw
+       GPS coordinates are NEVER persisted.
+
+    The timezone_name field holds a valid pytz/IANA string (e.g. 'Asia/Aden').
+    The city_label field holds the human-readable name shown back to the user.
+    """
+
+    __tablename__ = "user_timezones"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="Telegram user_id this timezone belongs to.",
+    )
+    timezone_name: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        comment="IANA timezone string, e.g. 'Asia/Aden', 'Europe/London'.",
+    )
+    city_label: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        comment="Human-readable city/region label shown to the user.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<UserTimezone user={self.user_id} tz={self.timezone_name!r}>"
+
+
+# ---------------------------------------------------------------------------
+# Night Mode Settings (per-group)
+# ---------------------------------------------------------------------------
+
+class NightModeAction(str, enum.Enum):
+    """
+    How the bot enforces night mode restrictions.
+
+    MUTE_NEW    — Restrict only new members who join during night hours.
+    RESTRICT    — Mute ALL non-admin members (restrict send_messages = False).
+    LOCK        — Disable messaging for the whole chat via set_chat_permissions.
+    """
+    MUTE_NEW = "mute_new"
+    RESTRICT = "restrict"
+    LOCK = "lock"
+
+
+class NightModeSettings(Base):
+    """
+    Per-group night mode configuration.
+
+    Night mode automatically restricts a group between start_time and end_time
+    in the group's configured timezone.  A job scheduler (APScheduler via PTB's
+    JobQueue) checks the time every minute and toggles restrictions accordingly.
+
+    Times are stored as (hour, minute) pairs and interpreted in timezone_name.
+    When timezone_name is None the bot falls back to UTC.
+    """
+
+    __tablename__ = "nightmode_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="Master toggle — True means night mode is active.",
+    )
+    # Start of night restriction window (local time in timezone_name).
+    start_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=23,
+        comment="Hour (0-23) at which night restrictions begin.",
+    )
+    start_minute: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Minute (0-59) at which night restrictions begin.",
+    )
+    # End of night restriction window (local time in timezone_name).
+    end_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=6,
+        comment="Hour (0-23) at which night restrictions are lifted.",
+    )
+    end_minute: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Minute (0-59) at which night restrictions are lifted.",
+    )
+    timezone_name: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        default=None,
+        comment="IANA timezone for interpreting start/end times. NULL = UTC.",
+    )
+    city_label: Mapped[Optional[str]] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="Human-readable city label for the configured timezone.",
+    )
+    action: Mapped[NightModeAction] = mapped_column(
+        String(16),
+        nullable=False,
+        default=NightModeAction.LOCK,
+        comment="Restriction type applied during night hours.",
+    )
+    # Track whether we're currently in a restricted state to avoid redundant API calls.
+    currently_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="True when night restrictions are currently applied to this chat.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<NightModeSettings chat={self.chat_id} "
+            f"enabled={self.enabled} "
+            f"tz={self.timezone_name!r}>"
+        )
