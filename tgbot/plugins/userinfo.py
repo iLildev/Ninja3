@@ -168,13 +168,31 @@ async def user_info(
         except BadRequest:
             pass
 
-    # Check bot-level global ban.
+    # Fetch DB data: global ban + city/timezone from user profile.
+    from datetime import datetime
+    import pytz
     from database.engine import get_session
     from database.models import User as UserModel
+    from database.models_extra import UserTimezone
+
     async with get_session() as session:
         db_user = await session.get(UserModel, uid)
         if db_user and db_user.is_globally_banned:
-            lines.append(f"<b>Global Ban:</b> 🚫 Yes — {db_user.global_ban_reason or 'No reason given'}")
+            lines.append(
+                f"<b>Global Ban:</b> 🚫 Yes — {db_user.global_ban_reason or 'No reason given'}"
+            )
+
+        tz_row = await session.get(UserTimezone, uid)
+
+    # City & local time (only if the user has set their timezone).
+    if tz_row:
+        lines.append(f"<b>City:</b> 📍 {tz_row.city_label}")
+        try:
+            tz = pytz.timezone(tz_row.timezone_name)
+            local_now = datetime.now(tz).strftime("%H:%M (%Z)")
+            lines.append(f"<b>Local Time:</b> 🕐 {local_now}")
+        except pytz.UnknownTimeZoneError:
+            pass
 
     # Add a mention link.
     lines.append(f"\n<b>Mention:</b> <a href='tg://user?id={uid}'>Click here</a>")
