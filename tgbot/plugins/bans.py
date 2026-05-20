@@ -84,6 +84,31 @@ async def ban(
         await message.reply_text(f"Failed to ban: {exc.message}")
         return None
 
+    # Record the ban for the appeals system
+    try:
+        from database.engine import get_session
+        from database.models_extra import BanRecord
+        from sqlalchemy import select as sa_select
+        async with get_session() as session:
+            res = await session.execute(
+                sa_select(BanRecord).where(
+                    BanRecord.chat_id == chat.id,
+                    BanRecord.user_id == user_id,
+                )
+            )
+            br = res.scalar_one_or_none()
+            if br is None:
+                session.add(BanRecord(
+                    chat_id=chat.id, user_id=user_id,
+                    reason=reason or None, banned_by=user.id, unbanned=False,
+                ))
+            else:
+                br.unbanned = False
+                br.reason = reason or br.reason
+                br.banned_by = user.id
+    except Exception as _e:
+        logger.debug("Could not write BanRecord: %s", _e)
+
     reason_line: str = f"\n<b>Reason:</b> {reason}" if reason else ""
     log_msg: str = (
         f"<b>{chat.title}:</b>\n"
@@ -326,6 +351,27 @@ async def unban(
     except BadRequest as exc:
         await message.reply_text(f"Failed to unban: {exc.message}")
         return None
+
+    # Update BanRecord on unban
+    try:
+        from datetime import timezone
+        from database.engine import get_session
+        from database.models_extra import BanRecord
+        from sqlalchemy import select as sa_select
+        async with get_session() as session:
+            res = await session.execute(
+                sa_select(BanRecord).where(
+                    BanRecord.chat_id == chat.id,
+                    BanRecord.user_id == user_id,
+                    BanRecord.unbanned == False,  # noqa: E712
+                )
+            )
+            br = res.scalar_one_or_none()
+            if br:
+                br.unbanned = True
+                br.unbanned_at = datetime.now(tz=timezone.utc)
+    except Exception as _e:
+        logger.debug("Could not update BanRecord on unban: %s", _e)
 
     log_msg: str = (
         f"<b>{chat.title}:</b>\n"

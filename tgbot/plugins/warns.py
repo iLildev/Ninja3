@@ -54,7 +54,8 @@ from database.models import (
     WarnAction,
     WarnEntry,
 )
-from database.models_extra import WarnFilter
+from database.models_extra import WarnFilter, WarnReason
+from core.i18n import get_chat_lang, t
 
 logger = logging.getLogger(__name__)
 
@@ -293,10 +294,93 @@ async def warn(
         return None
 
     admin = update.effective_user
+    chat_id = update.effective_chat.id
     warner_name: str = admin.mention_html() if admin else "Auto"
+
+    # If no reason provided and chat has predefined reasons — show selector
+    if not reason:
+        async with get_session() as session:
+            res = await session.execute(
+                select(WarnReason).where(
+                    WarnReason.chat_id == chat_id
+                ).order_by(WarnReason.id).limit(10)
+            )
+            presets = res.scalars().all()
+
+        if presets:
+            lang = await get_chat_lang(chat_id)
+            buttons = [
+                [InlineKeyboardButton(
+                    r.reason,
+                    callback_data=f"warnreason_{chat_id}_{user_id}_{r.id}"
+                )]
+                for r in presets
+            ]
+            buttons.append([InlineKeyboardButton(
+                t("warn_custom_reason", lang),
+                callback_data=f"warnreason_{chat_id}_{user_id}_custom"
+            )])
+            keyboard = InlineKeyboardMarkup(buttons)
+            # Store pending warn in context
+            context.bot_data[f"pwarn_{chat_id}_{user_id}"] = {
+                "warner": warner_name,
+            }
+            await update.effective_message.reply_html(
+                t("warn_select_reason", lang),
+                reply_markup=keyboard,
+            )
+            return None  # Will be completed in callback
+
     return await _do_warn(
-        update, context, update.effective_chat.id, user_id, warner_name, reason
+        update, context, chat_id, user_id, warner_name, reason
     )
+
+
+async def warn_reason_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handle warn reason selection from inline buttons."""
+    query = update.callback_query
+    if query is None or update.effective_user is None:
+        return
+    await query.answer()
+
+    data = query.data or ""
+    # format: warnreason_{chat_id}_{user_id}_{reason_id|custom}
+    parts = data.split("_", 3)
+    if len(parts) < 4:
+        return
+
+    _, chat_id_str, user_id_str, reason_ref = parts
+    chat_id = int(chat_id_str)
+    user_id = int(user_id_str)
+
+    pending = context.bot_data.pop(f"pwarn_{chat_id}_{user_id}", None)
+    warner_name = pending["warner"] if pending else update.effective_user.mention_html()
+
+    if reason_ref == "custom":
+        await query.edit_message_text(
+            "Send the warn reason as a reply to this message."
+        )
+        return
+
+    # Fetch reason text from DB
+    reason_text = ""
+    try:
+        reason_id = int(reason_ref)
+        async with get_session() as session:
+            res = await session.execute(
+                select(WarnReason).where(WarnReason.id == reason_id)
+            )
+            row = res.scalar_one_or_none()
+            if row:
+                reason_text = row.reason
+    except (ValueError, Exception):
+        pass
+
+    await query.delete_message()
+    await _do_warn(update, context, chat_id, user_id, warner_name, reason_text)
 
 
 # ---------------------------------------------------------------------------
@@ -761,6 +845,9 @@ async def register(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(remove_warn_callback, pattern=r"^rmwarn_-?\d+_\d+$")
+    )
+    application.add_handler(
+        CallbackQueryHandler(warn_reason_callback, pattern=r"^warnreason_")
     )
     application.add_handler(
         MessageHandler(

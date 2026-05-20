@@ -334,6 +334,7 @@ class LockSettings(Base):
     forward: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     game: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     location: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    poll: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
@@ -1427,3 +1428,436 @@ class RaidFingerprint(Base):
             f"<RaidFingerprint id={self.id} chat={self.chat_id} "
             f"raiders={self.raider_count} hits={self.hit_count}>"
         )
+
+
+# ---------------------------------------------------------------------------
+# i18n — Chat Language Preference
+# ---------------------------------------------------------------------------
+
+class ChatLanguage(Base):
+    """Per-chat language preference for bot responses (i18n)."""
+
+    __tablename__ = "chat_languages"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    lang_code: Mapped[str] = mapped_column(
+        String(8),
+        nullable=False,
+        default="en",
+        comment="BCP-47 language code (en, ar, fa, tr, ru, id).",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<ChatLanguage chat={self.chat_id} lang={self.lang_code}>"
+
+
+# ---------------------------------------------------------------------------
+# Warn Reasons (predefined per-chat warn reasons)
+# ---------------------------------------------------------------------------
+
+class WarnReason(Base):
+    """Admin-defined warn reason presets for a chat."""
+
+    __tablename__ = "warn_reasons"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reason: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        comment="Predefined warn reason text shown as an inline button.",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<WarnReason chat={self.chat_id} reason={self.reason!r}>"
+
+
+# ---------------------------------------------------------------------------
+# SpamWatch Settings (per-chat toggle)
+# ---------------------------------------------------------------------------
+
+class SpamWatchSettings(Base):
+    """Per-chat SpamWatch integration toggle."""
+
+    __tablename__ = "spamwatch_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    def __repr__(self) -> str:
+        return f"<SpamWatchSettings chat={self.chat_id} enabled={self.enabled}>"
+
+
+# ---------------------------------------------------------------------------
+# Anti-Astroturfing Settings (per-chat)
+# ---------------------------------------------------------------------------
+
+class AstroSettings(Base):
+    """Per-chat anti-astroturfing (coordinated spam detection) configuration."""
+
+    __tablename__ = "astro_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    window_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30,
+        comment="Sliding window duration in seconds for similarity detection.",
+    )
+    min_users: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3,
+        comment="Minimum distinct users sending the same message to trigger action.",
+    )
+    action: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="mute",
+        comment="Action on detection: warn | mute | ban.",
+    )
+
+    def __repr__(self) -> str:
+        return f"<AstroSettings chat={self.chat_id} enabled={self.enabled}>"
+
+
+# ---------------------------------------------------------------------------
+# Adaptive CAPTCHA Settings (per-chat)
+# ---------------------------------------------------------------------------
+
+class AdaptiveCaptchaSettings(Base):
+    """Enables risk-based adaptive CAPTCHA for a chat."""
+
+    __tablename__ = "adaptive_captcha_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    adaptive_mode: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="When True, CAPTCHA difficulty is scaled by risk score.",
+    )
+
+    def __repr__(self) -> str:
+        return f"<AdaptiveCaptchaSettings chat={self.chat_id} adaptive={self.adaptive_mode}>"
+
+
+# ---------------------------------------------------------------------------
+# User Risk Score (persistent across sessions)
+# ---------------------------------------------------------------------------
+
+class UserRiskScore(Base):
+    """Persistent per-user risk score updated by the adaptive CAPTCHA system."""
+
+    __tablename__ = "user_risk_scores"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+        comment="Telegram user_id.",
+    )
+    risk_score: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+        comment="Exponential moving average risk score (0–100).",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<UserRiskScore user={self.user_id} score={self.risk_score}>"
+
+
+# ---------------------------------------------------------------------------
+# Channel Forward Protection (per-chat)
+# ---------------------------------------------------------------------------
+
+class ChannelProtectSettings(Base):
+    """Per-chat toggle for blocking forwards from non-whitelisted channels."""
+
+    __tablename__ = "channel_protect_settings"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    def __repr__(self) -> str:
+        return f"<ChannelProtectSettings chat={self.chat_id} enabled={self.enabled}>"
+
+
+class ChannelWhitelist(Base):
+    """Channels whose forwards are allowed through channel protect."""
+
+    __tablename__ = "channel_whitelist"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "channel_id", name="uq_channel_whitelist"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False,
+        comment="Telegram channel_id that is allowed to be forwarded from.",
+    )
+    channel_title: Mapped[str] = mapped_column(
+        String(256), nullable=False, default="",
+        comment="Human-readable channel title cached at whitelist time.",
+    )
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<ChannelWhitelist chat={self.chat_id} channel={self.channel_id}>"
+
+
+# ---------------------------------------------------------------------------
+# Scheduled Messages (daily announcements)
+# ---------------------------------------------------------------------------
+
+class ScheduledMessage(Base):
+    """A recurring daily message scheduled for a group (HH:MM UTC)."""
+
+    __tablename__ = "scheduled_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    time_utc: Mapped[str] = mapped_column(
+        String(5), nullable=False,
+        comment="Send time in HH:MM format, UTC.",
+    )
+    message_text: Mapped[str] = mapped_column(
+        Text, nullable=False,
+        comment="HTML-formatted message text to send.",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<ScheduledMessage chat={self.chat_id} time={self.time_utc}>"
+
+
+# ---------------------------------------------------------------------------
+# Ban Appeals
+# ---------------------------------------------------------------------------
+
+class BanAppeal(Base):
+    """
+    A ban appeal submitted by a banned user.
+
+    Lifecycle: pending → approved | rejected.
+    """
+
+    __tablename__ = "ban_appeals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, index=True,
+        comment="Telegram user_id of the appealing user.",
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    appeal_text: Mapped[str] = mapped_column(
+        Text, nullable=False,
+        comment="The user's appeal message.",
+    )
+    ban_reason: Mapped[str] = mapped_column(
+        Text, nullable=False, default="",
+        comment="The original ban reason (from BanRecord or manual input).",
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending",
+        comment="pending | approved | rejected",
+    )
+    reviewed_by: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True,
+        comment="Telegram user_id of the admin who reviewed this appeal.",
+    )
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    def __repr__(self) -> str:
+        return f"<BanAppeal id={self.id} user={self.user_id} status={self.status}>"
+
+
+# ---------------------------------------------------------------------------
+# Ban Record (tracks bans for appeal system)
+# ---------------------------------------------------------------------------
+
+class BanRecord(Base):
+    """
+    Persistent record of every ban issued by the bot.
+
+    Written by the bans plugin on /ban and /tempban; used by the appeals
+    system to verify that a user is actually banned and to surface the
+    original ban reason.
+    """
+
+    __tablename__ = "ban_records"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "user_id", name="uq_ban_record"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, index=True,
+        comment="Telegram user_id of the banned user.",
+    )
+    reason: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        comment="Reason provided by the admin when banning.",
+    )
+    banned_by: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True,
+        comment="Telegram user_id of the admin who issued the ban.",
+    )
+    unbanned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        comment="True when the ban has been lifted.",
+    )
+    banned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    unbanned_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    def __repr__(self) -> str:
+        return f"<BanRecord chat={self.chat_id} user={self.user_id} unbanned={self.unbanned}>"
+
+
+# ---------------------------------------------------------------------------
+# User Self-Info (/setme / /me)
+# ---------------------------------------------------------------------------
+
+class UserInfoData(Base):
+    """A user's self-set info blurb (via /setme)."""
+
+    __tablename__ = "user_info_data"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True,
+        comment="Telegram user_id.",
+    )
+    info_text: Mapped[str] = mapped_column(
+        Text, nullable=False,
+        comment="User-written about-me text.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<UserInfoData user={self.user_id}>"
+
+
+# ---------------------------------------------------------------------------
+# User Bio (/setbio / /bio — written by admins about a user)
+# ---------------------------------------------------------------------------
+
+class UserBioData(Base):
+    """Bio for a user, written by admins (via /setbio @reply)."""
+
+    __tablename__ = "user_bio_data"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True,
+        comment="Telegram user_id of the subject.",
+    )
+    bio_text: Mapped[str] = mapped_column(
+        Text, nullable=False,
+        comment="Admin-written bio text.",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<UserBioData user={self.user_id}>"
+
+
+# ---------------------------------------------------------------------------
+# RSS Feed Subscriptions
+# ---------------------------------------------------------------------------
+
+class RSSFeed(Base):
+    """An RSS/Atom feed subscription for a chat."""
+
+    __tablename__ = "rss_feeds"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "feed_link", name="uq_rss_chat_feed"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    feed_link: Mapped[str] = mapped_column(
+        Text, nullable=False,
+        comment="Full URL of the RSS/Atom feed.",
+    )
+    last_entry_link: Mapped[str] = mapped_column(
+        Text, nullable=False, default="",
+        comment="Link of the most recently sent entry (used for dedup).",
+    )
+    last_checked: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Timestamp of the last successful poll.",
+    )
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<RSSFeed chat={self.chat_id} url={self.feed_link[:40]!r}>"

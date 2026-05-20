@@ -353,6 +353,8 @@ async def fban(
 
     # Propagate the ban to every federation chat.
     banned_count: int = 0
+    fed_name = fed.name if fed else "federation"
+
     for cid in chat_ids:
         try:
             await context.bot.ban_chat_member(chat_id=cid, user_id=user_id)
@@ -360,11 +362,38 @@ async def fban(
         except (BadRequest, Forbidden) as exc:
             if exc.message not in _PROP_ERRORS:
                 log.debug("FedBan propagation error in chat %s: %s", cid, exc.message)
+            continue
+
+        # Send i18n auto-ban notification to each chat's log channel
+        try:
+            from core.i18n import get_chat_lang, t
+            from database.models_extra import LogChannelSettings
+            from sqlalchemy import select as _sel
+            async with get_session() as _s:
+                _lr = await _s.execute(
+                    _sel(LogChannelSettings).where(LogChannelSettings.chat_id == cid)
+                )
+                _log_setting = _lr.scalar_one_or_none()
+            if _log_setting:
+                _lang = await get_chat_lang(cid)
+                _mention = f"<a href='tg://user?id={user_id}'>{user_id}</a>"
+                await context.bot.send_message(
+                    chat_id=_log_setting.log_channel_id,
+                    text=t(
+                        "fed_auto_ban", _lang,
+                        mention=_mention,
+                        source_chat=chat.title or str(chat.id),
+                        fed_name=fed_name,
+                    ),
+                    parse_mode="HTML",
+                )
+        except Exception as _e:
+            log.debug("Fed auto-ban log notification failed for chat %s: %s", cid, _e)
 
     reason_line = f"\n<b>Reason:</b> {reason}" if reason else ""
     await message.reply_html(
         f"🚫 Federation ban issued for <a href='tg://user?id={user_id}'>{user_id}</a>"
-        f" in <b>{fed.name if fed else 'federation'}</b>.\n"
+        f" in <b>{fed_name}</b>.\n"
         f"Banned from <b>{banned_count}</b> chat(s)."
         f"{reason_line}"
     )
